@@ -1,0 +1,17 @@
+/vendor/
+/node_modules/
+.env
+.phpunit.result.cache
+/storage/logs/*.log
+/storage/*.sqlite
+/public/assets/vendor/
+/storage/documents/*
+!/storage/documents/.gitkeep
+!/storage/documents/.htaccess
+/storage/mpdf-tmp/*
+!/storage/mpdf-tmp/.gitkeep
+.env
+vendor/
+node_modules/
+storage/logs/*
+*.zip
