@@ -95,7 +95,7 @@ $stranger = new Client($base);
 echo "== health & setup ==\n";
 $health = $admin->request('GET', '/health');
 $healthData = json_decode($health['body'], true);
-check($health['status'] === 200 && ($healthData['stage'] ?? 0) >= 5, 'health reports stage');
+check($health['status'] === 200 && ($healthData['status'] ?? '') === 'ok', 'health reports ok without version fingerprint');
 check(($healthData['local_assets_ready'] ?? 0) === ($healthData['local_assets_total'] ?? -1), 'all local assets ready (incl. Chart.js)');
 
 $setup = $admin->request('GET', '/setup');
@@ -109,7 +109,7 @@ $r = $admin->request('POST', '/setup', [
     'email' => 'admin@bunyan.test', 'password' => 'admin-password-123',
     'password_confirmation' => 'admin-password-123',
 ]);
-check($r['status'] === 302 && str_contains($r['location'], '/dashboard'), 'first admin created and logged in');
+check($r['status'] === 302 && str_contains($r['location'], '/builder'), 'first admin created and lands in builder');
 
 echo "== register owner ==\n";
 $csrf = $user->csrf('/register');

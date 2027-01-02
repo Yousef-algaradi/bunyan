@@ -20,9 +20,13 @@
         <label class="form-label" for="name">الاسم الكامل</label>
         <input class="form-control" id="name" name="name" type="text" autocomplete="name" required maxlength="120" value="<?= e($user['name']) ?>">
       </div>
-      <div class="mb-4">
+      <div class="mb-3">
         <label class="form-label" for="email">البريد الإلكتروني</label>
         <input class="form-control" id="email" name="email" type="email" spellcheck="false" autocomplete="email" required dir="ltr" value="<?= e($user['email']) ?>">
+      </div>
+      <div class="mb-4">
+        <label class="form-label" for="profile_current_password">كلمة المرور الحالية (مطلوبة عند تغيير البريد فقط)</label>
+        <input class="form-control" id="profile_current_password" name="current_password" type="password" autocomplete="current-password">
       </div>
       <button class="btn btn-primary px-4 py-2" type="submit"><i class="bi bi-check2 ms-1" aria-hidden="true"></i> حفظ التغييرات</button>
     </form>

@@ -24,7 +24,13 @@
 
     <button class="sidebar-close" type="button" data-sidebar-close aria-label="إغلاق القائمة"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
     <nav aria-label="أقسام النظام">
-      <p class="nav-section">العمل</p>
+      <p class="nav-section">ابنِ بيتك</p>
+      <div class="side-nav">
+        <a class="side-link <?= ($currentPath ?? '') === '/builder' ? 'active' : '' ?>" href="<?= e($basePath) ?>/builder" <?= ($currentPath ?? '') === '/builder' ? 'aria-current="page"' : '' ?>>
+          <i class="bi bi-house-heart" aria-hidden="true"></i> ابنِ بيتك
+        </a>
+      </div>
+      <p class="nav-section">أدوات متقدمة</p>
       <div class="side-nav">
         <a class="side-link <?= ($currentPath ?? '') === '/dashboard' ? 'active' : '' ?>" href="<?= e($basePath) ?>/dashboard" <?= ($currentPath ?? '') === '/dashboard' ? 'aria-current="page"' : '' ?>>
           <i class="bi bi-grid-1x2" aria-hidden="true"></i> لوحة التحكم

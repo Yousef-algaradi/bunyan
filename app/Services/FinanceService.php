@@ -307,6 +307,10 @@ final class FinanceService
         }
         $currency = CurrencyService::assertCurrency((string) $input['currency']);
         $date = CurrencyService::assertDate((string) $input['purchase_date'], 'تاريخ الشراء');
+        $budgetId = !empty($input['budget_id']) ? (int) $input['budget_id'] : null;
+        if ($budgetId !== null && $this->finance->budgetProjectId($budgetId) !== (int) $project['id']) {
+            throw new InvalidArgumentException('الميزانية المختارة لا تخص هذا المشروع.');
+        }
         $conversion = $this->currency->convert($total, $currency, (string) $project['base_currency'], $date);
 
         $own = !$this->pdo->inTransaction();
@@ -335,7 +339,7 @@ final class FinanceService
             $this->finance->createExpense([
                 'project_id' => (int) $project['id'],
                 'stage_id' => $input['stage_id'] ?: null,
-                'budget_id' => $input['budget_id'] ?? null,
+                'budget_id' => $budgetId,
                 'purchase_id' => $purchaseId,
                 'title' => 'شراء: ' . trim((string) $input['title']),
                 'category' => 'مشتريات',

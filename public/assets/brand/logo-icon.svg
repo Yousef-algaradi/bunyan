@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="شعار يوسف">
+  <title>يوسف | YOUSEF</title>
+  <!-- قوس البناء -->
+  <path d="M25 105 V58 a35 35 0 0 1 70 0 V105" fill="none" stroke="#1f4e3d" stroke-width="10"/>
+  <!-- حرف Y -->
+  <path d="M43 42 L60 62 L77 42 M60 62 V82" fill="none" stroke="#1f4e3d" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- نقطتا الياء -->
+  <circle cx="51.5" cy="95" r="5.5" fill="#d4a24c"/>
+  <circle cx="68.5" cy="95" r="5.5" fill="#d4a24c"/>
+</svg>

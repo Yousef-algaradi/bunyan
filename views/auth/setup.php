@@ -82,4 +82,21 @@
       <i class="bi bi-person-check ms-1" aria-hidden="true"></i> إنشاء حساب المدير والدخول
     </button>
   </form>
+<?php elseif ($state === 'ready'): ?>
+  <div class="step-list">
+    <div class="step-item">
+      <span class="step-num"><i class="bi bi-shield-lock" aria-hidden="true"></i></span>
+      <div>
+        <strong>النظام مهيأ ومقفل</strong>
+        <div class="text-muted mt-1" style="line-height:1.8">أنت مسجل كمدير. زر التجهيز التالي يطبّق أي تحديثات قاعدة بيانات معلّقة فقط، ولا يمس بياناتك.</div>
+      </div>
+    </div>
+  </div>
+  <form method="post" action="<?= e($basePath) ?>/setup">
+    <input type="hidden" name="_csrf_token" value="<?= e($csrfToken) ?>">
+    <input type="hidden" name="action" value="migrate">
+    <button class="btn btn-primary w-100 py-2" type="submit">
+      <i class="bi bi-database-gear ms-1" aria-hidden="true"></i> تطبيق تحديثات قاعدة البيانات
+    </button>
+  </form>
 <?php endif; ?>

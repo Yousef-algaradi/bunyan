@@ -53,8 +53,24 @@ final class ProjectService
             throw new InvalidArgumentException('الميزانية لا يمكن أن تكون سالبة.');
         }
         $engineerId = filter_var($input['assigned_engineer_id'] ?? null, FILTER_VALIDATE_INT);
+        $engineerId = $engineerId !== false && $engineerId > 0 ? $engineerId : null;
+        if ($engineerId !== null) {
+            // Only an active engineer may be assigned; otherwise any account
+            // id could be granted access to this project.
+            $stmt = $this->pdo->prepare(
+                "SELECT COUNT(DISTINCT u.id) FROM users u
+                 LEFT JOIN user_roles ur ON ur.user_id = u.id
+                 LEFT JOIN roles r ON r.id = ur.role_id
+                 WHERE u.id = :id AND u.is_active = 1
+                   AND (r.slug = 'engineer' OR (r.slug IS NULL AND u.role = 'engineer'))"
+            );
+            $stmt->execute(['id' => $engineerId]);
+            if ((int) $stmt->fetchColumn() === 0) {
+                throw new InvalidArgumentException('المهندس المُسند غير صالح أو غير نشط.');
+            }
+        }
         return [
-            'assigned_engineer_id' => $engineerId !== false && $engineerId > 0 ? $engineerId : null,
+            'assigned_engineer_id' => $engineerId,
             'name' => $name,
             'description' => trim((string) ($input['description'] ?? '')) ?: null,
             'location' => trim((string) ($input['location'] ?? '')) ?: null,

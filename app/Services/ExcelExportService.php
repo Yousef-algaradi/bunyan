@@ -89,7 +89,7 @@ final class ExcelExportService
                     $sheet->setCellValue($cell, $value);
                     $sheet->getStyle($cell)->getNumberFormat()->setFormatCode('#,##0.00');
                 } else {
-                    $sheet->setCellValue($cell, (string) ($value ?? ''));
+                    $sheet->setCellValueExplicit($cell, (string) ($value ?? ''), \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
                 }
                 $sheet->getStyle($cell)->getAlignment()->setWrapText(true)->setVertical(Alignment::VERTICAL_CENTER);
             }

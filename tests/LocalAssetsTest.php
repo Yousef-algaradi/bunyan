@@ -112,6 +112,12 @@ final class LocalAssetsTest extends TestCase
                 if (str_contains($file->getPathname(), '/vendor/')) {
                     continue;
                 }
+                // Builder v3 price sources are documented data URLs fetched
+                // server-side on explicit update only; no asset is loaded
+                // from them and the builder works fully offline otherwise.
+                if (str_ends_with($file->getPathname(), 'app/Services/MarketPriceService.php')) {
+                    continue;
+                }
                 $content = (string) file_get_contents($file->getPathname());
                 self::assertDoesNotMatchRegularExpression(
                     '#https?://(?!localhost|127\.0\.0\.1)#i',

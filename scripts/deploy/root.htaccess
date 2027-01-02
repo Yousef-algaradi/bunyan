@@ -1,0 +1,52 @@
+# BUNYAN on shared hosting (InfinityFree): document root is htdocs,
+# the application entry point stays in public/ and everything else is private.
+Options -Indexes
+DirectoryIndex public/index.php
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Force HTTPS once the free SSL certificate is active, so credentials
+    # never travel over plain http. (Remove only if SSL is not enabled yet.)
+    RewriteCond %{HTTPS} !=on
+    RewriteCond %{HTTP:X-Forwarded-Proto} !=https
+    RewriteCond %{HTTP_HOST} !^localhost$
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+
+    # Never expose application code, configuration, data or dependencies.
+    RewriteRule ^(app|config|database|storage|vendor|views)(/|$) - [F,L]
+
+    # Block dotfiles (.env, .htaccess, ...) except ACME/SSL verification.
+    RewriteCond %{REQUEST_URI} !^/\.well-known/
+    RewriteRule (^|/)\. - [F,L]
+
+    # The only PHP file reachable from the web is the front controller.
+    RewriteCond %{REQUEST_URI} !^/public/index\.php$
+    RewriteRule \.php$ - [F,L]
+
+    # Static assets live in public/assets but are addressed as /assets/...
+    RewriteRule ^assets/(.*)$ public/assets/$1 [L]
+
+    # Real files under public/ (assets addressed with the /public prefix).
+    RewriteCond %{REQUEST_FILENAME} -f
+    RewriteRule ^public/ - [L]
+
+    # Everything else goes through the front controller.
+    RewriteRule ^(.*)$ public/index.php [QSA,L]
+</IfModule>
+
+<IfModule mod_headers.c>
+    Header always unset X-Powered-By
+  Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+    Header always set Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+    # HSTS only over HTTPS, after the certificate is confirmed working.
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains" "expr=%{HTTPS} == 'on'"
+</IfModule>
+
+# Deny direct access to sensitive file types anywhere under the root.
+<FilesMatch "(^\.env|\.(sql|log|sqlite|md|lock|json|ya?ml|ini|bak|dist|swp|orig))$">
+    Require all denied
+</FilesMatch>

@@ -24,8 +24,26 @@ final class AuthMiddleware
         $id = (int) ($_SESSION['user_id'] ?? 0);
         $user = $id > 0 ? $this->users->findById($id) : null;
         if ($user === null || (int) $user['is_active'] !== 1) {
-            unset($_SESSION['user_id']);
+            unset($_SESSION['user_id'], $_SESSION['session_version']);
             View::redirect($this->basePath, '/login');
+        }
+        $state = $this->users->sessionState($id);
+        $sessionVersion = (int) ($_SESSION['session_version'] ?? 0);
+        if ($sessionVersion === 0) {
+            // Session created before this hardening shipped; adopt current.
+            $_SESSION['session_version'] = $state['session_version'];
+        } elseif ($sessionVersion !== $state['session_version']) {
+            // Password changed/reset elsewhere: this session is revoked.
+            Session::destroy();
+            View::redirect($this->basePath, '/login');
+        }
+        if ($state['must_change_password']) {
+            $path = (string) parse_url((string) ($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH);
+            if (!str_ends_with($path, '/profile') && !str_ends_with($path, '/profile/password')
+                && !str_ends_with($path, '/logout')) {
+                Session::flash('error', 'عيّن المدير كلمة مرور مؤقتة لحسابك. غيّرها الآن من ملفك الشخصي.');
+                View::redirect($this->basePath, '/profile');
+            }
         }
         if ($this->authorization !== null) {
             $user['roles'] = $this->authorization->rolesForUser((int) $user['id']);

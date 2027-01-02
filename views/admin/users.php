@@ -118,12 +118,16 @@ $canReset = in_array('users.reset_password', $user['permissions'] ?? [], true);
             <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="إغلاق"></button>
           </div>
           <div class="modal-body">
-            <p class="text-muted" style="line-height:1.8">للمستخدم <strong><?= e($row['name']) ?></strong> (<span dir="ltr"><?= e($row['email']) ?></span>). سلّم كلمة المرور الجديدة له شخصياً واطلب منه تغييرها من ملفه الشخصي.</p>
+            <p class="text-muted" style="line-height:1.8">للمستخدم <strong><?= e($row['name']) ?></strong> (<span dir="ltr"><?= e($row['email']) ?></span>). سلّم كلمة المرور الجديدة له شخصياً؛ سيُطلب منه تغييرها عند أول دخول وستُلغى جلساته الحالية.</p>
             <input type="hidden" name="_csrf_token" value="<?= e($csrfToken) ?>">
             <input type="hidden" name="user_id" value="<?= e($row['id']) ?>">
             <div class="mb-3">
               <label class="form-label" for="reset-password-<?= e($row['id']) ?>">كلمة المرور الجديدة</label>
               <input class="form-control" id="reset-password-<?= e($row['id']) ?>" name="new_password" type="password" autocomplete="new-password" required minlength="10" placeholder="10 أحرف على الأقل">
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="reset-admin-current-<?= e($row['id']) ?>">كلمة مرورك الحالية كمدير (للتأكيد)</label>
+              <input class="form-control" id="reset-admin-current-<?= e($row['id']) ?>" name="admin_current_password" type="password" autocomplete="current-password" required>
             </div>
             <div>
               <label class="form-label" for="reset-confirm-<?= e($row['id']) ?>">تأكيد كلمة المرور</label>

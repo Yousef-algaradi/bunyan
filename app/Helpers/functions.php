@@ -34,3 +34,9 @@ function num(mixed $value, int $decimals = 2): string
     }
     return number_format((float) $value, $decimals, '.', ',');
 }
+
+/** Escape LIKE wildcards so user search text matches literally. */
+function like_escape(string $value): string
+{
+    return str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $value);
+}

@@ -4,7 +4,8 @@ declare(strict_types=1);
 namespace App\Services;
 
 /**
- * Deterministic floor-plan suggestion generator (plan schema v2 + furniture).
+ * Deterministic floor-plan suggestion generator (plan schema v2 + furniture,
+ * plus builder v3 multi-floor plans via generateBuilderPlan()).
  *
  * Same inputs always produce the same three options. Rooms are rectangular
  * tiles inside the building outline (no overlaps), exterior walls are 0.20 m,
@@ -23,7 +24,9 @@ final class PlanGeneratorService
 
     private const WEIGHTS = [
         'majlis' => 20.0, 'living' => 22.0, 'kitchen' => 11.0,
-        'bedroom' => 14.0, 'bathroom' => 5.0,
+        'bedroom' => 14.0, 'children' => 12.0, 'bathroom' => 5.0,
+        'office' => 10.0, 'storage' => 6.0, 'hall' => 8.0, 'stair' => 7.0,
+        'laundry' => 5.0, 'balcony' => 6.0, 'other' => 9.0,
     ];
 
     /**
@@ -103,10 +106,313 @@ final class PlanGeneratorService
     }
 
     /**
-     * Building outline: explicit building_length/building_width when present,
-     * else land dimensions minus a 1.5 m setback on every side, else a
-     * declared 12x10 m default. (projects has no building_length columns yet;
-     * land_length/land_width/building_area are the real columns.)
+     * Builder v3 «ابنِ بيتك»: one complete multi-floor plan (schema v3) inside
+     * the building footprint exactly. Ground floor: majlis/living/kitchen/
+     * bathroom + a guest bedroom when the needs allow; upper floors: bedrooms
+     * (one children room when there are enough), bathrooms and a family
+     * living room. Rooms carry their type, walls/doors/exterior windows are
+     * derived from the rooms, basic furniture carries catalog_key + room_id,
+     * and the stair is a fixed strip in the same place on every floor.
+     *
+     * @param array<string,mixed> $project project row (land/building dimensions)
+     * @param array<string,mixed> $needs   project_needs row
+     * @return array<string,mixed> schema v3 plan document
+     */
+    public function generateBuilderPlan(array $project, array $needs, int $floors): array
+    {
+        $floors = max(1, min(5, $floors));
+        [$width, $depth] = $this->buildingDimensions($project);
+        $specsPerFloor = $this->builderFloorSpecs($needs, $floors, ($width - 0.4) * ($depth - 0.4));
+        $floorNames = ['الطابق الأرضي', 'الطابق الأول', 'الطابق الثاني', 'الطابق الثالث', 'الطابق الرابع'];
+
+        $outFloors = [];
+        foreach ($specsPerFloor as $i => $specs) {
+            $orientation = $width >= $depth ? 'rows' : 'cols';
+            $bands = $this->builderBands($specs);
+            if ($floors > 1) {
+                // Fixed stair strip on the right side, identical on every
+                // floor; rooms tile the remaining interior rectangle.
+                $stairWidth = 1.2;
+                $roomsInnerW = $width - 2 * self::EXTERIOR_THICKNESS - $stairWidth;
+                if ($roomsInnerW >= 4.0) {
+                    $rects = $this->layout($orientation, $bands, $width, $depth, [
+                        self::EXTERIOR_THICKNESS, self::EXTERIOR_THICKNESS,
+                        $roomsInnerW, $depth - 2 * self::EXTERIOR_THICKNESS,
+                    ]);
+                    $rects[] = [
+                        'type' => 'stair', 'name' => 'الدرج',
+                        'x' => round(self::EXTERIOR_THICKNESS + $roomsInnerW, 3),
+                        'y' => self::EXTERIOR_THICKNESS,
+                        'width' => $stairWidth,
+                        'depth' => round($depth - 2 * self::EXTERIOR_THICKNESS, 3),
+                    ];
+                } else {
+                    // Too narrow for a reserved strip: stair joins the bands.
+                    $bands[] = [['type' => 'stair', 'name' => 'الدرج', 'weight' => self::WEIGHTS['stair']]];
+                    $rects = $this->layout($orientation, $this->rebalanceBands($bands), $width, $depth);
+                }
+            } else {
+                $rects = $this->layout($orientation, $bands, $width, $depth);
+            }
+            $outFloors[] = $this->buildFloor(
+                $rects,
+                $width,
+                $depth,
+                'builder',
+                'f' . ($i + 1) . '_',
+                'floor_' . ($i + 1),
+                $floorNames[$i] ?? ('طابق ' . ($i + 1)),
+                $i * self::FLOOR_HEIGHT,
+                $i === 0,
+                true
+            );
+        }
+
+        return [
+            'schema_version' => 3,
+            'unit' => 'meter',
+            'coordinate_system' => ['origin' => 'top_left', 'x_axis' => 'right', 'y_axis' => 'down'],
+            'floors' => $outFloors,
+            'dimensions' => $this->planDimensions($width, $depth),
+        ];
+    }
+
+    /**
+     * Room specs per floor for the builder, from the needs counts. Counts are
+     * clamped to sane limits and each floor is capped by footprint area so
+     * rooms stay usable; the guest bedroom exists only when at least two
+     * bedrooms are needed (a single bedroom goes upstairs, or on the only
+     * floor). Bathrooms are distributed, never invented beyond the needs.
+     *
+     * @param array<string,mixed> $needs
+     * @return array<int,array<int,array{type:string,name:string,weight:float}>>
+     */
+    private function builderFloorSpecs(array $needs, int $floors, float $interiorArea): array
+    {
+        $bedrooms = max(1, min(8, (int) ($needs['bedrooms'] ?? 3)));
+        $majlis = max(0, min(2, (int) ($needs['majlis'] ?? 1)));
+        $living = max(0, min(2, (int) ($needs['living_rooms'] ?? 1)));
+        $kitchens = max(1, min(2, (int) ($needs['kitchens'] ?? 1)));
+        $bathrooms = max(1, min(6, (int) ($needs['bathrooms'] ?? 2)));
+        if ($majlis === 0 && $living === 0) {
+            $living = 1;
+        }
+        $spec = static fn (string $type, string $name): array => [
+            'type' => $type, 'name' => $name, 'weight' => self::WEIGHTS[$type] ?? 10.0,
+        ];
+        $bedroomName = static fn (int $n): string => $n === 1 ? 'غرفة النوم الرئيسية' : 'غرفة نوم ' . $n;
+
+        if ($floors === 1) {
+            $specs = [];
+            for ($i = 0; $i < $majlis; $i++) {
+                $specs[] = $spec('majlis', $i === 0 ? 'مجلس' : 'مجلس الضيوف');
+            }
+            for ($i = 0; $i < $living; $i++) {
+                $specs[] = $spec('living', $i === 0 ? 'صالة المعيشة' : 'صالة عائلية');
+            }
+            for ($i = 0; $i < $kitchens; $i++) {
+                $specs[] = $spec('kitchen', $i === 0 ? 'مطبخ' : 'مطبخ تحضيري');
+            }
+            for ($i = 1; $i <= $bedrooms; $i++) {
+                $isChildren = $bedrooms >= 3 && $i === $bedrooms;
+                $specs[] = $spec($isChildren ? 'children' : 'bedroom', $isChildren ? 'غرفة أطفال' : $bedroomName($i));
+            }
+            for ($i = 0; $i < $bathrooms; $i++) {
+                $specs[] = $spec('bathroom', $i === 0 ? 'حمام' : 'حمام ' . ($i + 1));
+            }
+            return [$this->capFloorSpecs($specs, $interiorArea)];
+        }
+
+        $ground = [];
+        for ($i = 0; $i < $majlis; $i++) {
+            $ground[] = $spec('majlis', $i === 0 ? 'مجلس' : 'مجلس الضيوف');
+        }
+        $ground[] = $spec('living', 'صالة المعيشة');
+        $ground[] = $spec('kitchen', 'مطبخ');
+        $ground[] = $spec('bathroom', 'حمام');
+        $guestBedroom = $bedrooms >= 2;
+        if ($guestBedroom) {
+            $ground[] = $spec('bedroom', 'غرفة ضيوف');
+        }
+
+        $remainingBedrooms = $bedrooms - ($guestBedroom ? 1 : 0);
+        $remainingBathrooms = $bathrooms - 1;
+        $upperCount = $floors - 1;
+        $bedroomSeq = $guestBedroom ? 1 : 0; // guest counts as bedroom #1 for naming
+        $bathroomSeq = 1;
+
+        $perFloor = [$this->capFloorSpecs($ground, $interiorArea)];
+        $masterNamed = false;
+        for ($floor = 0; $floor < $upperCount; $floor++) {
+            $specs = [$spec('living', 'صالة عائلية')];
+            $chunk = (int) ceil($remainingBedrooms / max(1, $upperCount - $floor));
+            $chunk = max(0, min($chunk, $remainingBedrooms));
+            for ($i = 0; $i < $chunk; $i++) {
+                $bedroomSeq++;
+                $isLastBedroom = $remainingBedrooms - $i === 1;
+                $isChildren = $bedrooms >= 3 && $isLastBedroom && $floor === $upperCount - 1;
+                // The first upstairs bedroom is the master, even when a guest
+                // bedroom already exists downstairs.
+                $isMaster = !$masterNamed && !$isChildren;
+                $masterNamed = $masterNamed || $isMaster;
+                $specs[] = $spec(
+                    $isChildren ? 'children' : 'bedroom',
+                    $isChildren ? 'غرفة أطفال' : ($isMaster ? 'غرفة النوم الرئيسية' : $bedroomName($bedroomSeq))
+                );
+            }
+            $remainingBedrooms -= $chunk;
+            if ($remainingBathrooms > 0) {
+                $bathroomSeq++;
+                $specs[] = $spec('bathroom', 'حمام ' . $bathroomSeq);
+                $remainingBathrooms--;
+            }
+            $perFloor[] = $this->capFloorSpecs($specs, $interiorArea);
+        }
+        return $perFloor;
+    }
+
+    /**
+     * Caps rooms per floor by footprint area (drops trailing non-essential
+     * rooms first) so a small footprint never yields sliver rooms.
+     *
+     * @param array<int,array{type:string,name:string,weight:float}> $specs
+     * @return array<int,array{type:string,name:string,weight:float}>
+     */
+    private function capFloorSpecs(array $specs, float $interiorArea): array
+    {
+        $maxRooms = max(4, (int) floor($interiorArea / 6.0));
+        while (count($specs) > $maxRooms && count($specs) > 3) {
+            $removed = false;
+            for ($i = count($specs) - 1; $i >= 0; $i--) {
+                if (!in_array($specs[$i]['type'], ['kitchen', 'bathroom', 'majlis', 'living'], true)) {
+                    array_splice($specs, $i, 1);
+                    $removed = true;
+                    break;
+                }
+            }
+            if (!$removed) {
+                break;
+            }
+        }
+        return $specs;
+    }
+
+    /**
+     * Sequential balanced bands of at most 3 rooms (front rooms first).
+     *
+     * @param array<int,array{type:string,name:string,weight:float}> $specs
+     * @return array<int,array<int,array{type:string,name:string,weight:float}>>
+     */
+    private function builderBands(array $specs): array
+    {
+        $bandCount = max(1, (int) ceil(count($specs) / 3));
+        $bands = [];
+        $offset = 0;
+        for ($i = 0; $i < $bandCount; $i++) {
+            // Front bands stay smaller (majlis/living) so band depths balance;
+            // the max(…, remaining-3×bandsLeft) guard keeps bands ≤3 rooms.
+            $remaining = count($specs) - $offset;
+            $size = max(1, intdiv($remaining, $bandCount - $i), $remaining - 3 * ($bandCount - $i - 1));
+            $bands[] = array_slice($specs, $offset, $size);
+            $offset += $size;
+        }
+        return $this->cleanBands($bands);
+    }
+
+    /**
+     * Basic builder furniture per room with catalog_key (market catalog) and
+     * room_id, always inside the room rectangle. Priced keys match
+     * MarketPriceService::furnitureCatalog(); unpriced pieces (coffee table,
+     * wardrobe, kitchen counter, bathroom fixture, desk, tv unit) carry
+     * their catalog key too and are reported unpriced by FinalPriceService.
+     *
+     * @param array<int,array{type:string,name:string,x:float,y:float,width:float,depth:float}> $rects
+     * @return array<int,array<string,mixed>>
+     */
+    private function builderFurniture(array $rects, string $idPrefix): array
+    {
+        $out = [];
+        $seq = 0;
+        $rugPlaced = false;
+        $add = function (array $rect, int $roomIndex, string $type, ?string $catalogKey, string $label, float $dx, float $dy, float $w, float $d) use (&$out, &$seq, $idPrefix): void {
+            $w = min($w, $rect['width'] - 0.3);
+            $d = min($d, $rect['depth'] - 0.3);
+            if ($w < 0.4 || $d < 0.4) {
+                return;
+            }
+            $x = max($rect['x'] + 0.15, min($rect['x'] + $dx, $rect['x'] + $rect['width'] - $w - 0.15));
+            $y = max($rect['y'] + 0.15, min($rect['y'] + $dy, $rect['y'] + $rect['depth'] - $d - 0.15));
+            $seq++;
+            $item = [
+                'id' => $idPrefix . 'furn_' . $seq, 'type' => $type,
+                'x' => round($x, 3), 'y' => round($y, 3),
+                'width' => round($w, 3), 'depth' => round($d, 3),
+                'rotation' => 0.0, 'locked' => false, 'label' => $label,
+                'room_id' => $idPrefix . 'room_' . ($roomIndex + 1),
+            ];
+            if ($catalogKey !== null) {
+                $item['catalog_key'] = $catalogKey;
+            }
+            $out[] = $item;
+        };
+
+        foreach ($rects as $i => $rect) {
+            switch ($rect['type']) {
+                case 'majlis':
+                case 'living':
+                    $add($rect, $i, 'sofa', 'sofa_3', 'كنبة ثلاثية', 0.3, 0.2, 2.2, 0.9);
+                    $add($rect, $i, 'table', 'coffee_table', 'طاولة قهوة', $rect['width'] / 2 - 0.6, $rect['depth'] / 2 - 0.3, 1.2, 0.6);
+                    if (!$rugPlaced) {
+                        $add($rect, $i, 'rug', 'rug', 'سجادة', $rect['width'] / 2 - 1.15, $rect['depth'] / 2 - 0.8, 2.3, 1.6);
+                        $rugPlaced = true;
+                    }
+                    if ($rect['type'] === 'living') {
+                        $add($rect, $i, 'tv_unit', 'tv_unit', 'وحدة تلفاز', 0.3, $rect['depth'] - 0.6, 1.8, 0.45);
+                    }
+                    break;
+                case 'bedroom':
+                    $isMaster = str_contains($rect['name'], 'الرئيسية');
+                    $add($rect, $i, 'bed', $isMaster ? 'bedroom_set' : 'bed_single', $isMaster ? 'غرفة نوم متكاملة' : 'سرير', 0.2, 0.2, $isMaster ? 1.8 : 1.0, $isMaster ? 2.1 : 2.0);
+                    if ($rect['width'] > 2.4) {
+                        $add($rect, $i, 'wardrobe', 'wardrobe', 'خزانة ملابس', $rect['width'] - 2.0, 0.2, 1.8, 0.6);
+                    }
+                    break;
+                case 'children':
+                    $add($rect, $i, 'bed', 'bed_single', 'سرير', 0.2, 0.2, 1.0, 2.0);
+                    $add($rect, $i, 'desk', 'desk', 'مكتب', $rect['width'] - 1.4, 0.2, 1.2, 0.6);
+                    break;
+                case 'kitchen':
+                    $add($rect, $i, 'kitchen_counter', 'kitchen_counter', 'كاونتر مطبخ', 0.2, 0.15, 3.0, 0.6);
+                    break;
+                case 'bathroom':
+                case 'laundry':
+                    $add($rect, $i, 'bathroom_fixture', 'bathroom_fixture', 'تجهيز حمام', 0.15, 0.15, 1.5, 0.6);
+                    break;
+                case 'office':
+                    $add($rect, $i, 'desk', 'desk', 'مكتب', 0.2, 0.2, 1.2, 0.6);
+                    $add($rect, $i, 'armchair', 'armchair', 'كرسي مفرد', $rect['width'] - 1.1, 0.2, 0.9, 0.9);
+                    break;
+                case 'storage':
+                    $add($rect, $i, 'wardrobe', 'wardrobe', 'خزانة', 0.15, 0.15, 1.8, 0.6);
+                    break;
+                case 'stair':
+                    $add($rect, $i, 'stair', null, 'الدرج', 0.15, 0.15, 0.9, min(3.6, $rect['depth'] - 0.3));
+                    break;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Building footprint, in priority order (builder v3 fix — the old code
+     * ignored building_area whenever land dimensions existed, producing a
+     * plan bigger than the recorded building area):
+     *  1. explicit building_length/building_width (migration 010 columns),
+     *     capped to the land itself when land dimensions are known;
+     *  2. building_area with the land aspect ratio, constrained inside the
+     *     land minus setback on every side;
+     *  3. land minus setback; 4. building_area at a declared 1.2 ratio;
+     *  5. a declared 12x10 m default. The plan never exceeds the footprint.
      *
      * @param array<string,mixed> $project @return array{0:float,1:float,2:string[]}
      */
@@ -117,12 +423,35 @@ final class PlanGeneratorService
         $buildingWidth = (float) ($project['building_width'] ?? 0);
         $landLength = (float) ($project['land_length'] ?? 0);
         $landWidth = (float) ($project['land_width'] ?? 0);
+        $buildingArea = (float) ($project['building_area'] ?? 0);
+        $hasLand = $landLength > 0 && $landWidth > 0;
 
         if ($buildingLength > 0 && $buildingWidth > 0) {
             $width = $buildingLength;
             $depth = $buildingWidth;
-            $notes[] = 'أبعاد المبنى من أبعاد البناء المسجلة في المشروع (' . $this->fmt($width) . ' × ' . $this->fmt($depth) . ' م).';
-        } elseif ($landLength > 0 && $landWidth > 0) {
+            $notes[] = 'أبعاد المبنى من أبعاد البناء الصريحة المسجلة في المشروع (' . $this->fmt($width) . ' × ' . $this->fmt($depth) . ' م).';
+            if ($hasLand && ($width > $landLength || $depth > $landWidth)) {
+                $width = min($width, $landLength);
+                $depth = min($depth, $landWidth);
+                $notes[] = 'قُيّدت بصمة المبنى داخل أبعاد الأرض (' . $this->fmt($landLength) . ' × ' . $this->fmt($landWidth) . ' م) لأنها تجاوزتها.';
+            }
+        } elseif ($buildingArea > 0 && $hasLand) {
+            $ratio = $landLength / $landWidth;
+            $width = sqrt($buildingArea * $ratio);
+            $depth = $buildingArea / $width;
+            $capWidth = max(5.0, $landLength - 2 * self::SETBACK);
+            $capDepth = max(5.0, $landWidth - 2 * self::SETBACK);
+            $scale = min(1.0, $capWidth / $width, $capDepth / $depth);
+            if ($scale < 1.0) {
+                $width *= $scale;
+                $depth *= $scale;
+                $notes[] = 'مساحة البناء المسجلة (' . $this->fmt($buildingArea) . ' م²) أكبر مما تتسع له الأرض بعد ارتداد '
+                    . $this->fmt(self::SETBACK) . ' م، فقُلّصت البصمة إلى ' . $this->fmt($width * $depth) . ' م² داخل الأرض.';
+            } else {
+                $notes[] = 'اشتُقت بصمة المبنى (' . $this->fmt($width) . ' × ' . $this->fmt($depth) . ' م) من مساحة البناء المسجلة ('
+                    . $this->fmt($buildingArea) . ' م²) بنسبة أبعاد الأرض، داخل الأرض ناقص الارتداد.';
+            }
+        } elseif ($hasLand) {
             $width = $landLength - 2 * self::SETBACK;
             $depth = $landWidth - 2 * self::SETBACK;
             $notes[] = 'أبعاد المبنى من أبعاد الأرض (' . $this->fmt($landLength) . ' × ' . $this->fmt($landWidth)
@@ -132,11 +461,10 @@ final class PlanGeneratorService
             }
             $width = max(5.0, $width);
             $depth = max(5.0, $depth);
-        } elseif ((float) ($project['building_area'] ?? 0) > 0) {
-            $area = (float) $project['building_area'];
-            $width = sqrt($area * 1.2);
-            $depth = $area / $width;
-            $notes[] = 'اشتُقت أبعاد المبنى من مساحة البناء المسجلة (' . $this->fmt($area) . ' م²) بنسبة طول إلى عرض تقريبية، لعدم تسجيل أبعاد الأرض.';
+        } elseif ($buildingArea > 0) {
+            $width = sqrt($buildingArea * 1.2);
+            $depth = $buildingArea / $width;
+            $notes[] = 'اشتُقت أبعاد المبنى من مساحة البناء المسجلة (' . $this->fmt($buildingArea) . ' م²) بنسبة طول إلى عرض تقريبية، لعدم تسجيل أبعاد الأرض.';
         } else {
             $width = 12.0;
             $depth = 10.0;
@@ -340,16 +668,19 @@ final class PlanGeneratorService
     /**
      * Tiles the interior rectangle [0.2, width-0.2] x [0.2, depth-0.2] with
      * bands; rooms inside a band share it by sqrt(weight) so shapes stay sane.
+     * $inner optionally overrides [x0, y0, innerW, innerD] (builder v3 tiles
+     * beside a fixed stair strip instead of the whole footprint).
      *
      * @param array<int,array<int,array<string,mixed>>> $bands
+     * @param array{0:float,1:float,2:float,3:float}|null $inner
      * @return array<int,array{type:string,name:string,x:float,y:float,width:float,depth:float}>
      */
-    private function layout(string $orientation, array $bands, float $width, float $depth): array
+    private function layout(string $orientation, array $bands, float $width, float $depth, ?array $inner = null): array
     {
-        $x0 = self::EXTERIOR_THICKNESS;
-        $y0 = self::EXTERIOR_THICKNESS;
-        $innerW = $width - 2 * self::EXTERIOR_THICKNESS;
-        $innerD = $depth - 2 * self::EXTERIOR_THICKNESS;
+        [$x0, $y0, $innerW, $innerD] = $inner ?? [
+            self::EXTERIOR_THICKNESS, self::EXTERIOR_THICKNESS,
+            $width - 2 * self::EXTERIOR_THICKNESS, $depth - 2 * self::EXTERIOR_THICKNESS,
+        ];
         $rows = $orientation === 'rows';
 
         $bandWeights = [];
@@ -422,15 +753,54 @@ final class PlanGeneratorService
 
     /**
      * @param array<int,array{type:string,name:string,x:float,y:float,width:float,depth:float}> $rects
-     * @return array<string,mixed> schema v2 plan document
+     * @return array<string,mixed> schema v2 plan document (single floor)
      */
     private function buildPlan(array $rects, float $width, float $depth, string $variantKey): array
     {
+        return [
+            'schema_version' => 2,
+            'unit' => 'meter',
+            'coordinate_system' => ['origin' => 'top_left', 'x_axis' => 'right', 'y_axis' => 'down'],
+            'floors' => [$this->buildFloor($rects, $width, $depth, $variantKey)],
+            'dimensions' => $this->planDimensions($width, $depth),
+        ];
+    }
+
+    /** @return array<int,array<string,mixed>> */
+    private function planDimensions(float $width, float $depth): array
+    {
+        return [
+            ['id' => 'dim_width', 'x1' => 0.0, 'y1' => -0.6, 'x2' => $width, 'y2' => -0.6, 'label' => $this->fmt($width) . ' م'],
+            ['id' => 'dim_depth', 'x1' => -0.6, 'y1' => 0.0, 'x2' => -0.6, 'y2' => $depth, 'label' => $this->fmt($depth) . ' م'],
+        ];
+    }
+
+    /**
+     * One floor from tiled room rects: walls derived from the rooms (doors on
+     * shared edges via spanning tree, windows on exterior walls), rooms with
+     * their type, and basic furniture. $idPrefix keeps ids unique across the
+     * floors of a builder plan; $builderFurniture adds catalog_key/room_id.
+     *
+     * @param array<int,array{type:string,name:string,x:float,y:float,width:float,depth:float}> $rects
+     * @return array<string,mixed>
+     */
+    private function buildFloor(
+        array $rects,
+        float $width,
+        float $depth,
+        string $variantKey,
+        string $idPrefix = '',
+        string $floorId = 'floor_1',
+        string $floorName = 'الطابق الأرضي',
+        float $elevation = 0.0,
+        bool $withEntrance = true,
+        bool $builderFurniture = false
+    ): array {
         $adjacencies = $this->adjacencies($rects);
         $entryIndex = $this->entryIndex($rects);
         $doorWidths = $this->doorWidths($rects, $adjacencies, $entryIndex, $variantKey);
 
-        $walls = $this->exteriorWalls($rects, $width, $depth, $entryIndex);
+        $walls = $this->exteriorWalls($rects, $width, $depth, $entryIndex, $withEntrance, $idPrefix);
         $openingSeq = $walls['opening_seq'];
         $wallList = $walls['walls'];
         $wallSeq = 0;
@@ -442,13 +812,13 @@ final class PlanGeneratorService
                 $offset = max(0.05, ($adj['length'] - $doorWidth) / 2);
                 $openingSeq++;
                 $openings[] = [
-                    'id' => 'door_' . $openingSeq, 'type' => 'door',
+                    'id' => $idPrefix . 'door_' . $openingSeq, 'type' => 'door',
                     'offset' => round($offset, 3), 'width' => round($doorWidth, 3),
                     'height' => 2.1, 'sill_height' => 0.0,
                 ];
             }
             $wallList[] = [
-                'id' => 'wall_int_' . $wallSeq,
+                'id' => $idPrefix . 'wall_int_' . $wallSeq,
                 'x1' => round($adj['x1'], 3), 'y1' => round($adj['y1'], 3),
                 'x2' => round($adj['x2'], 3), 'y2' => round($adj['y2'], 3),
                 'height' => self::FLOOR_HEIGHT, 'thickness' => self::INTERIOR_THICKNESS,
@@ -459,7 +829,8 @@ final class PlanGeneratorService
         $rooms = [];
         foreach ($rects as $i => $rect) {
             $rooms[] = [
-                'id' => 'room_' . ($i + 1), 'name' => $rect['name'],
+                'id' => $idPrefix . 'room_' . ($i + 1), 'name' => $rect['name'],
+                'type' => $rect['type'],
                 'x' => $rect['x'], 'y' => $rect['y'],
                 'width' => $rect['width'], 'depth' => $rect['depth'],
                 'height' => self::FLOOR_HEIGHT,
@@ -467,20 +838,13 @@ final class PlanGeneratorService
         }
 
         return [
-            'schema_version' => 2,
-            'unit' => 'meter',
-            'coordinate_system' => ['origin' => 'top_left', 'x_axis' => 'right', 'y_axis' => 'down'],
-            'floors' => [[
-                'id' => 'floor_1', 'name' => 'الطابق الأرضي',
-                'elevation' => 0.0, 'height' => self::FLOOR_HEIGHT,
-                'walls' => $wallList,
-                'rooms' => $rooms,
-                'furniture' => $this->furniture($rects),
-            ]],
-            'dimensions' => [
-                ['id' => 'dim_width', 'x1' => 0.0, 'y1' => -0.6, 'x2' => $width, 'y2' => -0.6, 'label' => $this->fmt($width) . ' م'],
-                ['id' => 'dim_depth', 'x1' => -0.6, 'y1' => 0.0, 'x2' => -0.6, 'y2' => $depth, 'label' => $this->fmt($depth) . ' م'],
-            ],
+            'id' => $floorId, 'name' => $floorName,
+            'elevation' => $elevation, 'height' => self::FLOOR_HEIGHT,
+            'walls' => $wallList,
+            'rooms' => $rooms,
+            'furniture' => $builderFurniture
+                ? $this->builderFurniture($rects, $idPrefix)
+                : $this->furniture($rects, $idPrefix),
         ];
     }
 
@@ -563,7 +927,7 @@ final class PlanGeneratorService
      */
     private function doorWidths(array $rects, array $adjacencies, int $entryIndex, string $variantKey): array
     {
-        $priority = ['living' => 0, 'majlis' => 0, 'kitchen' => 1, 'bedroom' => 2, 'bathroom' => 3];
+        $priority = ['living' => 0, 'majlis' => 0, 'hall' => 0, 'stair' => 1, 'kitchen' => 1, 'bedroom' => 2, 'children' => 2, 'office' => 2, 'bathroom' => 3, 'laundry' => 3, 'storage' => 3, 'balcony' => 3];
         $neighbors = [];
         foreach ($adjacencies as $index => $adj) {
             $neighbors[$adj['a']][] = [$adj['b'], $index];
@@ -667,7 +1031,7 @@ final class PlanGeneratorService
      * @param array<int,array<string,mixed>> $rects
      * @return array{walls:array<int,array<string,mixed>>,opening_seq:int}
      */
-    private function exteriorWalls(array $rects, float $width, float $depth, int $entryIndex): array
+    private function exteriorWalls(array $rects, float $width, float $depth, int $entryIndex, bool $withEntrance = true, string $idPrefix = ''): array
     {
         // side => [x1,y1,x2,y2, wall length]
         $sides = [
@@ -679,15 +1043,18 @@ final class PlanGeneratorService
         $openings = ['front' => [], 'right' => [], 'back' => [], 'left' => []];
         $seq = 0;
 
-        // Main entrance door on the front wall, inside the entry room span.
-        $entry = $rects[$entryIndex];
-        $doorWidth = $entry['type'] === 'majlis' ? 1.1 : 1.0;
-        $doorOffset = max(0.1, min($entry['x'] + 0.25, $width - $doorWidth - 0.1));
-        $seq++;
-        $openings['front'][] = [
-            'id' => 'door_' . $seq, 'type' => 'door', 'offset' => round($doorOffset, 3),
-            'width' => $doorWidth, 'height' => 2.1, 'sill_height' => 0.0,
-        ];
+        // Main entrance door on the front wall, inside the entry room span
+        // (ground floor only; upper builder floors are reached by the stair).
+        if ($withEntrance) {
+            $entry = $rects[$entryIndex];
+            $doorWidth = $entry['type'] === 'majlis' ? 1.1 : 1.0;
+            $doorOffset = max(0.1, min($entry['x'] + 0.25, $width - $doorWidth - 0.1));
+            $seq++;
+            $openings['front'][] = [
+                'id' => $idPrefix . 'door_' . $seq, 'type' => 'door', 'offset' => round($doorOffset, 3),
+                'width' => $doorWidth, 'height' => 2.1, 'sill_height' => 0.0,
+            ];
+        }
 
         foreach ($rects as $rect) {
             $touches = [
@@ -720,7 +1087,7 @@ final class PlanGeneratorService
                 };
                 $seq++;
                 $openings[$side][] = [
-                    'id' => 'window_' . $seq, 'type' => 'window', 'offset' => round(max(0.05, $offset), 3),
+                    'id' => $idPrefix . 'window_' . $seq, 'type' => 'window', 'offset' => round(max(0.05, $offset), 3),
                     'width' => round($winWidth, 3),
                     'height' => $isBathroom ? 0.8 : 1.2,
                     'sill_height' => $isBathroom ? 1.4 : 0.9,
@@ -752,7 +1119,7 @@ final class PlanGeneratorService
             }
             usort($kept, static fn (array $a, array $b): int => $a['offset'] <=> $b['offset']);
             $walls[] = [
-                'id' => 'wall_ext_' . $side,
+                'id' => $idPrefix . 'wall_ext_' . $side,
                 'x1' => $x1, 'y1' => $y1, 'x2' => $x2, 'y2' => $y2,
                 'height' => self::FLOOR_HEIGHT, 'thickness' => self::EXTERIOR_THICKNESS,
                 'openings' => $kept,
@@ -767,11 +1134,11 @@ final class PlanGeneratorService
      * @param array<int,array<string,mixed>> $rects
      * @return array<int,array<string,mixed>>
      */
-    private function furniture(array $rects): array
+    private function furniture(array $rects, string $idPrefix = ''): array
     {
         $out = [];
         $seq = 0;
-        $add = function (array $rect, string $type, string $label, float $dx, float $dy, float $w, float $d) use (&$out, &$seq): void {
+        $add = function (array $rect, string $type, string $label, float $dx, float $dy, float $w, float $d) use (&$out, &$seq, $idPrefix): void {
             $w = min($w, $rect['width'] - 0.3);
             $d = min($d, $rect['depth'] - 0.3);
             if ($w < 0.4 || $d < 0.4) {
@@ -781,7 +1148,7 @@ final class PlanGeneratorService
             $y = max($rect['y'] + 0.15, min($rect['y'] + $dy, $rect['y'] + $rect['depth'] - $d - 0.15));
             $seq++;
             $out[] = [
-                'id' => 'furn_' . $seq, 'type' => $type,
+                'id' => $idPrefix . 'furn_' . $seq, 'type' => $type,
                 'x' => round($x, 3), 'y' => round($y, 3),
                 'width' => round($w, 3), 'depth' => round($d, 3),
                 'rotation' => 0.0, 'locked' => false, 'label' => $label,

@@ -48,8 +48,17 @@ final class AuthorizationService
             if ($permissions !== []) {
                 return $permissions;
             }
+            // Fail closed: a user who HAS role assignments but whose roles
+            // grant nothing must get nothing, not the legacy defaults below.
+            // Legacy defaults are only for pre-roles installs (no assignments
+            // at all) or when the tables do not exist yet.
+            $assigned = $this->pdo->prepare('SELECT COUNT(*) FROM user_roles WHERE user_id = :user_id');
+            $assigned->execute(['user_id' => $userId]);
+            if ((int) $assigned->fetchColumn() > 0) {
+                return [];
+            }
         } catch (\PDOException) {
-            // Fall through to legacy defaults below.
+            // Tables not migrated yet; fall through to legacy defaults.
         }
         $roles = $this->rolesForUser($userId);
         if (in_array('administrator', $roles, true)) {

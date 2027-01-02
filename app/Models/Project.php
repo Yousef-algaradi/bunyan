@@ -44,8 +44,8 @@ final class Project
             $params['uid'] = (int) $user['id'];
         }
         if (trim($search) !== '') {
-            $sql .= ' AND (p.name LIKE :search OR p.location LIKE :search OR p.description LIKE :search)';
-            $params['search'] = '%' . trim($search) . '%';
+            $sql .= ' AND (p.name LIKE :search ESCAPE CHAR(92) OR p.location LIKE :search ESCAPE CHAR(92) OR p.description LIKE :search ESCAPE CHAR(92))';
+            $params['search'] = '%' . like_escape(trim($search)) . '%';
         }
         if ($status !== '' && isset(self::STATUSES[$status])) {
             $sql .= ' AND p.status = :status';

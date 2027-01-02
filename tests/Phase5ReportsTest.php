@@ -137,11 +137,27 @@ final class Phase5ReportsTest extends TestCase
         $file = $this->tmpDir . '/report.pdf';
         file_put_contents($file, $binary);
         $text = (string) shell_exec('pdftotext ' . escapeshellarg($file) . ' - 2>/dev/null');
-        self::assertStringContainsString('تقرير مشروع', $text);
-        self::assertStringContainsString('بيت التقارير', $text);
-        self::assertStringContainsString('جدول الكميات', $text);
-        self::assertStringContainsString('بلوك خرساني', $text);
-        self::assertStringContainsString('مهندس مدني مختص', $text);
+        // Correct OTL shaping extracts as Arabic presentation forms; fold
+        // them back to base letters before comparing (python3 when present).
+        $python = trim((string) shell_exec('command -v python3'));
+        if ($python !== '') {
+            file_put_contents($file . '.txt', $text);
+            $normalized = (string) shell_exec(
+                $python . ' -c ' . escapeshellarg(
+                    'import sys,unicodedata;'
+                    . 'sys.stdout.write(unicodedata.normalize("NFKC",sys.stdin.read()))'
+                ) . ' < ' . escapeshellarg($file . '.txt') . ' 2>/dev/null'
+            );
+            if ($normalized !== '') {
+                $text = $normalized;
+            }
+        }
+        $text = str_replace(["\u{200e}", "\u{200f}", "\u{202a}", "\u{202b}", "\u{202c}"], '', $text);
+        // Ligature folding may insert spaces inside words; compare skeletons.
+        $skeleton = (string) preg_replace('/\s+/u', '', $text);
+        foreach (['تقريرمشروع', 'بيتالتقارير', 'جدولالكميات', 'بلوكخرساني', 'مهندسمدنيمختص'] as $needle) {
+            self::assertStringContainsString($needle, $skeleton);
+        }
         $info = (string) shell_exec('pdfinfo ' . escapeshellarg($file) . ' 2>/dev/null');
         self::assertMatchesRegularExpression('/Pages:\s+[1-9]/', $info);
     }

@@ -65,10 +65,10 @@ final class JourneyService
     {
         return match ($stage) {
             'project_data' => '/projects/show?id=' . $projectId,
-            'plan_suggestions' => '/plans?project_id=' . $projectId,
-            'customize' => $planId !== null && $planId > 0
-                ? '/plans/editor?id=' . $planId
-                : '/plans?project_id=' . $projectId,
+            // Builder v3 fix: suggestions/customize have their own journey pages;
+            // the old links sent both stages to the plan list / 2D editor instead.
+            'plan_suggestions' => '/journey/suggestions?project_id=' . $projectId,
+            'customize' => '/journey/customize?project_id=' . $projectId,
             'view_3d' => $planId !== null && $planId > 0
                 ? '/plans/3d?id=' . $planId
                 : '/plans?project_id=' . $projectId,

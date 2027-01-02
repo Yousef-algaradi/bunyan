@@ -5,6 +5,7 @@ use App\Controllers\ActivityController;
 use App\Controllers\AdminUsersController;
 use App\Controllers\AnalyticsController;
 use App\Controllers\AuthController;
+use App\Controllers\BuilderController;
 use App\Controllers\CalculationsController;
 use App\Controllers\DashboardController;
 use App\Controllers\DocumentsController;
@@ -38,15 +39,34 @@ if (is_file($root . '/.env')) {
 }
 
 $config = require $root . '/config/app.php';
+
+// Never leak paths or stack traces to visitors, whatever the host default is.
+ini_set('display_errors', !empty($config['debug']) ? '1' : '0');
+ini_set('display_startup_errors', '0');
+ini_set('log_errors', '1');
 $basePath = Router::basePath();
 $path = Router::path($basePath);
 $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
 
+header_remove('X-Powered-By');
 header('X-Content-Type-Options: nosniff');
 header('X-Frame-Options: SAMEORIGIN');
 header('Referrer-Policy: strict-origin-when-cross-origin');
+header('Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()');
+// Inline scripts/styles exist in a few views (plan JSON, chart data), so
+// 'unsafe-inline' is required for now; everything else is same-origin only.
+header("Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; "
+    . "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; "
+    . "connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; "
+    . "form-action 'self'; frame-ancestors 'self'");
+$isHttps = (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off')
+    || (int) ($_SERVER['SERVER_PORT'] ?? 0) === 443;
+if ($isHttps) {
+    header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
+}
 
 Session::start($config);
+Session::enforceIdleTimeout((int) ($config['session_idle_timeout'] ?? 14400), $config);
 
 $logger = new Logger('bunyan');
 $logger->pushHandler(new StreamHandler($root . '/storage/logs/app.log', Logger::WARNING));
@@ -58,7 +78,7 @@ try {
     // them all up front would break /setup on a fresh install where the
     // MySQL database does not exist yet (error 1049).
 
-    $router->get('/', static fn () => View::redirect($basePath, '/dashboard'));
+    $router->get('/', static fn () => View::redirect($basePath, '/builder'));
     $router->get('/setup', fn () => (new SetupController($config, $basePath))->index());
     $router->post('/setup', fn () => (new SetupController($config, $basePath))->store());
     $router->get('/login', fn () => (new AuthController($config, $basePath))->login());
@@ -73,6 +93,16 @@ try {
     $router->post('/admin/users/reset-password', fn () => (new AdminUsersController($config, $basePath))->resetPassword());
     $router->post('/admin/users/role', fn () => (new AdminUsersController($config, $basePath))->changeRole());
     $router->post('/admin/users/toggle-active', fn () => (new AdminUsersController($config, $basePath))->toggleActive());
+    $router->get('/builder', fn () => (new BuilderController($config, $basePath))->index());
+    $router->post('/builder/create', fn () => (new BuilderController($config, $basePath))->create());
+    $router->get('/builder/show', fn () => (new BuilderController($config, $basePath))->show());
+    $router->post('/builder/save', fn () => (new BuilderController($config, $basePath))->save());
+    $router->post('/builder/price', fn () => (new BuilderController($config, $basePath))->price());
+    $router->post('/builder/customize', fn () => (new BuilderController($config, $basePath))->customize());
+    $router->post('/builder/finish', fn () => (new BuilderController($config, $basePath))->finish());
+    $router->post('/builder/prices/update', fn () => (new BuilderController($config, $basePath))->updatePrices());
+    $router->get('/builder/plan', fn () => (new BuilderController($config, $basePath))->planPrint());
+    $router->get('/builder/plan-pdf', fn () => (new BuilderController($config, $basePath))->planPdf());
     $router->get('/dashboard', fn () => (new DashboardController($config, $basePath))->index());
     $router->get('/projects', fn () => (new ProjectsController($config, $basePath))->index());
     $router->get('/projects/create', fn () => (new ProjectsController($config, $basePath))->create());
@@ -126,18 +156,23 @@ try {
             'public/assets/vendor/three/OrbitControls.js',
             'public/assets/vendor/chart/chart.umd.min.js',
             'public/assets/vendor/gsap/gsap.min.js',
+            'public/assets/js/builder.js',
+            'public/assets/css/builder.css',
         ];
         $ready = count(array_filter($assets, static fn (string $asset): bool => is_file($root . '/' . $asset)));
         header('Content-Type: application/json; charset=utf-8');
-        echo json_encode([
+        $payload = [
             'status' => $ready === count($assets) ? 'ok' : 'degraded',
             'app' => 'BUNYAN',
-            'stage' => 5,
-            'php' => PHP_VERSION,
-            'database_driver' => (string) $config['database']['connection'],
             'local_assets_ready' => $ready,
             'local_assets_total' => count($assets),
-        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        ];
+        // Version fingerprinting helps attackers; only expose it locally.
+        if (($config['env'] ?? 'local') !== 'production') {
+            $payload['php'] = PHP_VERSION;
+            $payload['database_driver'] = (string) $config['database']['connection'];
+        }
+        echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     });
 
     if (!$router->dispatch($method, $path)) {

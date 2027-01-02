@@ -82,8 +82,8 @@ final class Material
                 FROM materials m LEFT JOIN material_categories c ON c.id = m.category_id WHERE 1=1';
         $params = [];
         if (trim($search) !== '') {
-            $sql .= ' AND (m.name LIKE :search OR m.unit LIKE :search OR c.name LIKE :search)';
-            $params['search'] = '%' . trim($search) . '%';
+            $sql .= ' AND (m.name LIKE :search ESCAPE CHAR(92) OR m.unit LIKE :search ESCAPE CHAR(92) OR c.name LIKE :search ESCAPE CHAR(92))';
+            $params['search'] = '%' . like_escape(trim($search)) . '%';
         }
         if ($categoryId !== null && $categoryId > 0) {
             $sql .= ' AND m.category_id = :category_id';

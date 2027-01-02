@@ -30,10 +30,10 @@ final class DocumentService
         'webp' => ['image/webp'],
         'pdf' => ['application/pdf'],
         'xlsx' => ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/zip'],
-        'xls' => ['application/vnd.ms-excel', 'application/x-ole-storage', 'application/octet-stream'],
+        'xls' => ['application/vnd.ms-excel', 'application/x-ole-storage'],
         'csv' => ['text/plain', 'text/csv'],
         'docx' => ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/zip'],
-        'doc' => ['application/msword', 'application/x-ole-storage', 'application/octet-stream'],
+        'doc' => ['application/msword', 'application/x-ole-storage'],
         'txt' => ['text/plain'],
         'dwg' => ['image/vnd.dwg', 'application/acad', 'application/octet-stream'],
     ];
@@ -90,6 +90,14 @@ final class DocumentService
         // and images must decode as images.
         if (in_array($extension, ['xlsx', 'docx'], true) && !self::isZip($tmp)) {
             throw new InvalidArgumentException('الملف ليس ملف Office صالحاً.');
+        }
+        if ($extension === 'csv') {
+            // A CSV cell starting with = + - @ can execute as a formula when
+            // the downloaded file is opened in Excel (CSV injection).
+            $head = (string) file_get_contents($tmp, false, null, 0, 65536);
+            if (preg_match('/(^|\r?\n)[ \t]*[=+\-@][A-Za-z(]/', $head) === 1) {
+                throw new InvalidArgumentException('ملف CSV يحتوي خلايا تبدأ بصيغ تنفيذية، لذلك رُفض الرفع.');
+            }
         }
         if (in_array($extension, ['jpg', 'jpeg', 'png', 'gif', 'webp'], true) && @getimagesize($tmp) === false) {
             throw new InvalidArgumentException('الملف ليس صورة صالحة.');

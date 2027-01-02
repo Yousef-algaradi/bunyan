@@ -48,7 +48,8 @@ final class AdminUsersController
                 $adminId,
                 (int) ($_POST['user_id'] ?? 0),
                 (string) ($_POST['new_password'] ?? ''),
-                (string) ($_POST['new_password_confirmation'] ?? '')
+                (string) ($_POST['new_password_confirmation'] ?? ''),
+                (string) ($_POST['admin_current_password'] ?? '')
             );
             Session::flash('success', 'تمت إعادة تعيين كلمة مرور المستخدم. سلّمها له شخصياً واطلب منه تغييرها من ملفه.');
         });

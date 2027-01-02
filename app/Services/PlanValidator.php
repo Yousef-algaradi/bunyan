@@ -6,13 +6,16 @@ namespace App\Services;
 use InvalidArgumentException;
 
 /**
- * Validates and normalizes a floor-plan document (schema_version 1 or 2, unit = meter).
+ * Validates and normalizes a floor-plan document (schema_version 1, 2 or 3, unit = meter).
  * See docs/PLAN-SCHEMA.md. Rejects illogical values and broken relations:
  * duplicate ids, openings outside/overlapping on their wall, non-positive dimensions.
  * Schema v2 adds floors[].furniture[]; furniture sent with v1 is accepted and the
- * normalized output is upgraded to v2. Plans without furniture keep their input
- * version, so old v1 documents stay valid and downstream 3D/calculations (which
- * ignore the always-present, possibly empty, furniture array) do not break.
+ * normalized output is upgraded to v2. Schema v3 (builder «ابنِ بيتك») adds optional
+ * rooms[].type (closed list), furniture[].catalog_key (market catalog key) and
+ * furniture[].room_id (must reference a room on the same floor); any of them in the
+ * input upgrades the normalized output to v3. Plans without furniture/v3 fields keep
+ * their input version, so old v1/v2 documents stay valid and downstream
+ * 3D/calculations (which ignore the extra fields) do not break.
  * It does NOT claim to detect every geometric conflict (e.g. crossing walls).
  */
 final class PlanValidator
@@ -21,17 +24,24 @@ final class PlanValidator
     private const EPS = 0.001;
     private const MAX_FURNITURE_PER_FLOOR = 500;
     /** @var list<string> */
-    private const FURNITURE_TYPES = [
+    public const FURNITURE_TYPES = [
         'sofa', 'armchair', 'bed', 'table', 'dining_table', 'chair', 'wardrobe',
         'desk', 'kitchen_counter', 'bathroom_fixture', 'stair', 'tv_unit', 'rug',
     ];
+    /** Room types (schema v3, closed list). @var list<string> */
+    public const ROOM_TYPES = [
+        'majlis', 'living', 'kitchen', 'bedroom', 'children', 'bathroom', 'office',
+        'storage', 'balcony', 'laundry', 'hall', 'stair', 'other',
+    ];
+    /** Safe market-catalog key pattern for furniture.catalog_key (v3). */
+    private const CATALOG_KEY_PATTERN = '/^[a-z][a-z0-9_]{1,63}$/';
 
     /** @param array<string,mixed> $plan @return array<string,mixed> normalized plan */
     public function validate(array $plan): array
     {
         $inputVersion = (int) ($plan['schema_version'] ?? 0);
-        if (!in_array($inputVersion, [1, 2], true)) {
-            throw new InvalidArgumentException('إصدار مخطط غير مدعوم؛ المتوقع schema_version = 1 أو 2.');
+        if (!in_array($inputVersion, [1, 2, 3], true)) {
+            throw new InvalidArgumentException('إصدار مخطط غير مدعوم؛ المتوقع schema_version = 1 أو 2 أو 3.');
         }
         if (($plan['unit'] ?? '') !== 'meter') {
             throw new InvalidArgumentException('وحدة بيانات المخطط يجب أن تكون المتر (unit = meter).');
@@ -48,6 +58,7 @@ final class PlanValidator
         $ids = [];
         $outFloors = [];
         $hasFurniture = false;
+        $hasV3Fields = false;
         foreach ($floors as $floor) {
             if (!is_array($floor)) {
                 throw new InvalidArgumentException('بيانات طابق غير صالحة في المخطط.');
@@ -63,8 +74,12 @@ final class PlanValidator
                 $outWalls[] = $this->wall(is_array($wall) ? $wall : [], $ids);
             }
             $outRooms = [];
+            $roomIds = [];
             foreach ($rooms as $room) {
-                $outRooms[] = $this->room(is_array($room) ? $room : [], $ids);
+                $normalizedRoom = $this->room(is_array($room) ? $room : [], $ids);
+                $roomIds[$normalizedRoom['id']] = true;
+                $hasV3Fields = $hasV3Fields || isset($normalizedRoom['type']);
+                $outRooms[] = $normalizedRoom;
             }
             $furniture = $floor['furniture'] ?? [];
             if (!is_array($furniture)) {
@@ -78,7 +93,9 @@ final class PlanValidator
                 if (!is_array($item)) {
                     throw new InvalidArgumentException('بيانات عنصر أثاث غير صالحة في المخطط.');
                 }
-                $outFurniture[] = $this->furniture($item, $ids);
+                $normalizedItem = $this->furniture($item, $ids, $roomIds);
+                $hasV3Fields = $hasV3Fields || isset($normalizedItem['catalog_key']) || isset($normalizedItem['room_id']);
+                $outFurniture[] = $normalizedItem;
             }
             $hasFurniture = $hasFurniture || $outFurniture !== [];
             $outFloors[] = [
@@ -108,9 +125,11 @@ final class PlanValidator
         }
 
         return [
-            // Upgrade to v2 when furniture is present (even if sent as v1) or the
-            // input already was v2; otherwise keep v1 for full backward compatibility.
-            'schema_version' => ($hasFurniture || $inputVersion === 2) ? 2 : 1,
+            // Upgrade to v3 when v3 fields are present (or input was v3), to v2
+            // when furniture is present (even if sent as v1) or input was v2;
+            // otherwise keep v1 for full backward compatibility.
+            'schema_version' => ($hasV3Fields || $inputVersion === 3) ? 3
+                : (($hasFurniture || $inputVersion === 2) ? 2 : 1),
             'unit' => 'meter',
             'coordinate_system' => ['origin' => 'top_left', 'x_axis' => 'right', 'y_axis' => 'down'],
             'floors' => $outFloors,
@@ -191,6 +210,15 @@ final class PlanValidator
             'depth' => $this->num($room['depth'] ?? null, 'عمق الغرفة', 0.5, 200),
             'height' => $this->num($room['height'] ?? 3.2, 'ارتفاع الغرفة', 0.5, 20),
         ];
+        // Optional room type (schema v3); only emitted when present and valid,
+        // so v1/v2 room shape is unchanged.
+        if (array_key_exists('type', $room) && $room['type'] !== null && $room['type'] !== '') {
+            $type = is_string($room['type']) ? trim($room['type']) : '';
+            if (!in_array($type, self::ROOM_TYPES, true)) {
+                throw new InvalidArgumentException('نوع غرفة غير معروف في المخطط: ' . ($type === '' ? '(فارغ)' : $type));
+            }
+            $out['type'] = $type;
+        }
         // Optional editor lock; only emitted when true so v1 room shape is unchanged.
         if (array_key_exists('locked', $room)) {
             if (!is_bool($room['locked'])) {
@@ -206,11 +234,15 @@ final class PlanValidator
     /**
      * One furniture item (schema v2): {id,type,x,y,width,depth,rotation,locked,label}.
      * x,y is the top-left corner in meters before rotation; rotation is degrees
-     * clockwise around the item center (0-359).
+     * clockwise around the item center (0-359). Schema v3 adds optional
+     * catalog_key (market catalog key, safe pattern) and room_id (must reference
+     * a room on the same floor); both are only emitted when present.
      *
-     * @param array<string,mixed> $item @param array<string,bool> $ids @return array<string,mixed>
+     * @param array<string,mixed> $item @param array<string,bool> $ids
+     * @param array<string,bool> $roomIds room ids on this floor
+     * @return array<string,mixed>
      */
-    private function furniture(array $item, array &$ids): array
+    private function furniture(array $item, array &$ids, array $roomIds = []): array
     {
         $type = is_string($item['type'] ?? null) ? trim($item['type']) : '';
         if (!in_array($type, self::FURNITURE_TYPES, true)) {
@@ -228,7 +260,7 @@ final class PlanValidator
         if (!is_numeric($rotation) || !is_finite((float) $rotation) || (float) $rotation < 0 || (float) $rotation >= 360) {
             throw new InvalidArgumentException('زاوية تدوير عنصر الأثاث خارج الحدود المنطقية (0 إلى 359 درجة).');
         }
-        return [
+        $out = [
             'id' => $this->id($item['id'] ?? null, $ids, 'عنصر الأثاث'),
             'type' => $type,
             'x' => $this->num($item['x'] ?? null, 'موضع عنصر الأثاث', -self::MAX_COORD, self::MAX_COORD),
@@ -239,6 +271,24 @@ final class PlanValidator
             'locked' => $locked,
             'label' => trim($label),
         ];
+        if (array_key_exists('catalog_key', $item) && $item['catalog_key'] !== null && $item['catalog_key'] !== '') {
+            $catalogKey = is_string($item['catalog_key']) ? trim($item['catalog_key']) : '';
+            if (preg_match(self::CATALOG_KEY_PATTERN, $catalogKey) !== 1) {
+                throw new InvalidArgumentException('مفتاح كتالوج الأثاث غير صالح في المخطط: ' . $catalogKey);
+            }
+            $out['catalog_key'] = $catalogKey;
+        }
+        if (array_key_exists('room_id', $item) && $item['room_id'] !== null && $item['room_id'] !== '') {
+            $roomId = is_string($item['room_id']) ? trim($item['room_id']) : '';
+            if ($roomId === '' || mb_strlen($roomId) > 64 || preg_match('/^[A-Za-z0-9_\-]+$/', $roomId) !== 1) {
+                throw new InvalidArgumentException('معرف غرفة عنصر الأثاث غير صالح في المخطط.');
+            }
+            if ($roomIds !== [] && !isset($roomIds[$roomId])) {
+                throw new InvalidArgumentException('عنصر الأثاث يشير إلى غرفة غير موجودة في طابقه: ' . $roomId);
+            }
+            $out['room_id'] = $roomId;
+        }
+        return $out;
     }
 
     /** @param array<string,bool> $ids */

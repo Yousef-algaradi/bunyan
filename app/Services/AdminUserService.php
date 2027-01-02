@@ -13,16 +13,27 @@ final class AdminUserService
     {
     }
 
-    public function resetPassword(int $adminId, int $targetUserId, string $newPassword, string $confirmation): void
+    public function resetPassword(int $adminId, int $targetUserId, string $newPassword, string $confirmation, ?string $adminCurrentPassword = null): void
     {
+        // Step-up: a hijacked admin session alone must not reset passwords.
+        $adminHash = $this->users->passwordHashFor($adminId);
+        if ($adminCurrentPassword === null || $adminHash === null || !password_verify($adminCurrentPassword, $adminHash)) {
+            throw new InvalidArgumentException('أدخل كلمة مرورك الحالية كمدير لتأكيد إعادة التعيين.');
+        }
         $target = $this->target($targetUserId);
         if (mb_strlen($newPassword) < 10) {
             throw new InvalidArgumentException('كلمة المرور الجديدة يجب ألا تقل عن 10 أحرف.');
+        }
+        if (mb_strlen($newPassword) > 128) {
+            throw new InvalidArgumentException('كلمة المرور طويلة جداً (الحد الأقصى 128 حرفاً).');
         }
         if (!hash_equals($newPassword, $confirmation)) {
             throw new InvalidArgumentException('تأكيد كلمة المرور غير مطابق.');
         }
         $this->users->updatePassword($targetUserId, password_hash($newPassword, PASSWORD_DEFAULT));
+        // Invalidate the target's sessions and force a change at next login,
+        // since the administrator knows this temporary password.
+        $this->users->bumpSessionVersion($targetUserId, true);
         $this->activity?->record($adminId, 'admin.password_reset', 'user', $targetUserId, [
             'target_email' => (string) $target['email'],
         ]);

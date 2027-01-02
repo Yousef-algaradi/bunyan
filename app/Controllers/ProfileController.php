@@ -47,7 +47,8 @@ final class ProfileController
             (new AuthService(new User($pdo), new ActivityLog($pdo)))->updateProfile(
                 (int) $user['id'],
                 (string) ($_POST['name'] ?? ''),
-                (string) ($_POST['email'] ?? '')
+                (string) ($_POST['email'] ?? ''),
+                isset($_POST['current_password']) ? (string) $_POST['current_password'] : null
             );
             Session::flash('success', 'تم حفظ الملف الشخصي.');
         } catch (InvalidArgumentException $e) {
@@ -75,7 +76,8 @@ final class ProfileController
             );
             Session::regenerate();
             Session::rotateCsrf();
-            Session::flash('success', 'تم تغيير كلمة المرور بنجاح.');
+            $_SESSION['session_version'] = (new User($pdo))->sessionState((int) $user['id'])['session_version'];
+            Session::flash('success', 'تم تغيير كلمة المرور بنجاح، وأُلغيت جلساتك الأخرى.');
         } catch (InvalidArgumentException $e) {
             Session::flash('error', $e->getMessage());
         } catch (PDOException) {

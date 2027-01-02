@@ -11,15 +11,43 @@ final class Session
         if (session_status() === PHP_SESSION_ACTIVE) {
             return;
         }
+        ini_set('session.use_strict_mode', '1');
+        ini_set('session.use_only_cookies', '1');
+        ini_set('session.cookie_httponly', '1');
+        $isHttps = (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off')
+            || (int) ($_SERVER['SERVER_PORT'] ?? 0) === 443;
         session_name((string) ($config['session_name'] ?? 'bunyan_session'));
         session_set_cookie_params([
             'lifetime' => 0,
             'path' => '/',
-            'secure' => (bool) ($config['session_secure'] ?? false),
+            // Secure whenever configured OR the request already arrived via
+            // HTTPS, so a forgotten SESSION_SECURE cannot leak the cookie.
+            'secure' => (bool) ($config['session_secure'] ?? false) || $isHttps,
             'httponly' => true,
             'samesite' => 'Lax',
         ]);
         session_start();
+    }
+
+    /**
+     * Sign out sessions idle longer than $timeoutSeconds. Called centrally
+     * from the front controller; activity timestamp refreshes each request.
+     */
+    /** @param array<string,mixed> $config */
+    public static function enforceIdleTimeout(int $timeoutSeconds, array $config = []): void
+    {
+        if (session_status() !== PHP_SESSION_ACTIVE || empty($_SESSION['user_id'])) {
+            return;
+        }
+        $now = time();
+        $last = (int) ($_SESSION['last_activity_at'] ?? 0);
+        if ($last > 0 && $now - $last > $timeoutSeconds) {
+            self::destroy();
+            self::start($config !== [] ? $config : ['session_name' => session_name() ?: 'bunyan_session']);
+            self::flash('error', 'انتهت جلستك بسبب عدم النشاط. سجّل الدخول مرة أخرى.');
+            return;
+        }
+        $_SESSION['last_activity_at'] = $now;
     }
 
     public static function regenerate(): void

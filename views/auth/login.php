@@ -27,7 +27,7 @@
     تسجيل الدخول <i class="bi bi-arrow-left me-1" aria-hidden="true"></i>
   </button>
 </form>
-<p class="text-muted text-center mt-4 mb-2">ليس عندك حساب؟ <a href="<?= e($basePath) ?>/register">أنشئ حساباً جديداً</a></p>
+<?php if (!empty($allowRegistration)): ?><p class="text-muted text-center mt-4 mb-2">ليس عندك حساب؟ <a href="<?= e($basePath) ?>/register">أنشئ حساباً جديداً</a></p><?php endif; ?>
 <p class="text-muted text-center mb-0" style="line-height:1.8">
   نسيت كلمة المرور؟ اطلب من مدير النظام إعادة تعيينها محلياً من إدارة المستخدمين، دون بريد خارجي.
 </p>

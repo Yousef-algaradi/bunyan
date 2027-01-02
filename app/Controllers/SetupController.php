@@ -23,7 +23,7 @@ final class SetupController
     public function index(): void
     {
         $state = $this->state();
-        if ($state === 'ready') {
+        if ($state === 'ready' && !$this->isAdminSession()) {
             View::redirect($this->basePath, '/login');
         }
         View::render('auth/setup', [
@@ -46,6 +46,17 @@ final class SetupController
             View::redirect($this->basePath, '/setup');
         }
         $action = (string) ($_POST['action'] ?? '');
+        $state = $this->state();
+        // After first setup the page is locked: applying pending migrations
+        // (the upgrade path) requires a signed-in administrator session, and
+        // creating an admin is only possible before any user exists.
+        if ($state === 'ready' && !$this->isAdminSession()) {
+            View::redirect($this->basePath, '/login');
+        }
+        if ($action === 'create_admin' && $state !== 'needs_admin') {
+            Session::flash('error', 'تم إنشاء الحساب الأول بالفعل.');
+            View::redirect($this->basePath, '/login');
+        }
         try {
             if ($action === 'migrate') {
                 (new Migrator($this->config['database']))->migrate();
@@ -62,13 +73,31 @@ final class SetupController
                 Session::regenerate();
                 Session::rotateCsrf();
                 $_SESSION['user_id'] = (int) $user['id'];
-                View::redirect($this->basePath, '/dashboard');
+                $_SESSION['session_version'] = (new User($pdo))->sessionState((int) $user['id'])['session_version'];
+                View::redirect($this->basePath, '/builder');
             }
         } catch (InvalidArgumentException|PDOException $e) {
             Session::flashOldInput($_POST);
             Session::flash('error', $e instanceof InvalidArgumentException ? $e->getMessage() : 'تعذر الاتصال بقاعدة البيانات. راجع إعدادات .env وتشغيل MySQL في XAMPP.');
         }
         View::redirect($this->basePath, '/setup');
+    }
+
+    private function isAdminSession(): bool
+    {
+        $userId = (int) ($_SESSION['user_id'] ?? 0);
+        if ($userId <= 0) {
+            return false;
+        }
+        try {
+            $pdo = Database::connection($this->config['database']);
+            $user = (new User($pdo))->findById($userId);
+            return is_array($user)
+                && (int) $user['is_active'] === 1
+                && User::normalizeRole((string) ($user['role_slug'] ?? $user['role'] ?? '')) === 'administrator';
+        } catch (PDOException) {
+            return false;
+        }
     }
 
     private function state(): string

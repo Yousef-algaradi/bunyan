@@ -103,8 +103,8 @@ rsync -a \
     --include='/storage/documents/.gitkeep' \
     --include='/storage/documents/.htaccess' \
     --exclude='/storage/documents/*' \
-    --include='/storage/mpdf-tmp/.gitkeep' \
-    --exclude='/storage/mpdf-tmp/*' \
+    --include='/storage/mpdf-tmp-otl/.gitkeep' \
+    --exclude='/storage/mpdf-tmp-otl/*' \
     "$ROOT/" "$SOURCE_STAGE/"
 
 if [[ -e "$SOURCE_STAGE/.env" ]]; then

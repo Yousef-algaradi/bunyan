@@ -10,8 +10,5 @@
 !/storage/documents/.htaccess
 /storage/mpdf-tmp/*
 !/storage/mpdf-tmp/.gitkeep
-.env
-vendor/
-node_modules/
-storage/logs/*
-*.zip
+/storage/mpdf-tmp-otl/*
+!/storage/mpdf-tmp-otl/.gitkeep

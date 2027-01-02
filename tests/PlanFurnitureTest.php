@@ -101,7 +101,8 @@ final class PlanFurnitureTest extends TestCase
         $input['floors'][0]['furniture'] = [];
         self::assertSame(2, $this->validator->validate($input)['schema_version']);
 
-        $input['schema_version'] = 3;
+        // Schema v3 is valid since builder v3; v4 is still unknown.
+        $input['schema_version'] = 4;
         $this->expectException(InvalidArgumentException::class);
         $this->validator->validate($input);
     }

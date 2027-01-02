@@ -17,7 +17,9 @@ final class PdfReportService
     public function projectPdf(array $report): string
     {
         $root = dirname(__DIR__, 2);
-        $tempDir = $root . '/storage/mpdf-tmp';
+        // Versioned temp dir: stale font metrics cached by older builds
+        // keep Arabic letters disconnected even after the OTL fix.
+        $tempDir = $root . '/storage/mpdf-tmp-otl';
         if (!is_dir($tempDir)) {
             @mkdir($tempDir, 0775, true);
         }
@@ -32,6 +34,8 @@ final class PdfReportService
                 'ibmplex' => [
                     'R' => 'IBMPlexSansArabic-Regular.ttf',
                     'B' => 'IBMPlexSansArabic-Bold.ttf',
+                    // Without OTL shaping mPDF renders Arabic letters disconnected.
+                    'useOTL' => 0xFF,
                 ],
             ],
             'default_font' => 'ibmplex',

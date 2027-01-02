@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace App\Models;
 
 use PDO;
+use PDOException;
 
 final class User
 {
@@ -39,6 +40,40 @@ final class User
             'engineer' => 'engineer',
             default => $role,
         };
+    }
+
+    /**
+     * Atomically claim the one-time first-admin setup slot. Uses the unique
+     * throttle_key in login_attempts so two simultaneous setup requests
+     * cannot both create an administrator. Returns false when already
+     * claimed; fails open (true) if the table is not migrated yet.
+     */
+    public function claimFirstAdminSlot(): bool
+    {
+        try {
+            $stmt = $this->pdo->prepare(
+                'INSERT INTO login_attempts (throttle_key, attempts, locked_until, last_attempt_at)
+                 VALUES (:key, 1, 0, :now)'
+            );
+            $stmt->execute(['key' => hash('sha256', 'setup|first-admin'), 'now' => time()]);
+            return true;
+        } catch (PDOException $e) {
+            // Duplicate key (MySQL 1062 / SQLite UNIQUE) = another request
+            // claimed it first. Any other error (table not migrated yet)
+            // fails open so first setup is never blocked.
+            $code = $e->errorInfo[1] ?? null;
+            return $code !== 1062
+                && !str_contains(strtolower($e->getMessage()), 'unique constraint');
+        }
+    }
+
+    public function releaseFirstAdminSlot(): void
+    {
+        try {
+            $stmt = $this->pdo->prepare('DELETE FROM login_attempts WHERE throttle_key = :key');
+            $stmt->execute(['key' => hash('sha256', 'setup|first-admin')]);
+        } catch (PDOException) {
+        }
     }
 
     public function countAll(): int
@@ -98,8 +133,8 @@ final class User
         $sql = $this->selectSql(false);
         $params = [];
         if (trim($search) !== '') {
-            $sql .= ' WHERE u.name LIKE :search OR u.email LIKE :search';
-            $params['search'] = '%' . trim($search) . '%';
+            $sql .= ' WHERE u.name LIKE :search ESCAPE CHAR(92) OR u.email LIKE :search ESCAPE CHAR(92)';
+            $params['search'] = '%' . like_escape(trim($search)) . '%';
         }
         $sql .= ' ORDER BY u.created_at ASC, u.id ASC';
         $stmt = $this->pdo->prepare($sql);
@@ -184,6 +219,43 @@ final class User
         $stmt->execute(['id' => $id]);
         $hash = $stmt->fetchColumn();
         return is_string($hash) ? $hash : null;
+    }
+
+    /**
+     * Session invalidation state. Fails open with defaults when migration
+     * 009 has not been applied yet, so upgrades never lock anyone out.
+     *
+     * @return array{session_version:int,must_change_password:bool}
+     */
+    public function sessionState(int $id): array
+    {
+        try {
+            $stmt = $this->pdo->prepare(
+                'SELECT session_version, must_change_password FROM users WHERE id = :id LIMIT 1'
+            );
+            $stmt->execute(['id' => $id]);
+            $row = $stmt->fetch();
+            if (is_array($row)) {
+                return [
+                    'session_version' => (int) $row['session_version'],
+                    'must_change_password' => (int) $row['must_change_password'] === 1,
+                ];
+            }
+        } catch (PDOException) {
+        }
+        return ['session_version' => 1, 'must_change_password' => false];
+    }
+
+    /** Invalidate every existing session of the user (password change/reset). */
+    public function bumpSessionVersion(int $id, bool $mustChangePassword = false): void
+    {
+        try {
+            $stmt = $this->pdo->prepare(
+                'UPDATE users SET session_version = session_version + 1, must_change_password = :must WHERE id = :id'
+            );
+            $stmt->execute(['must' => $mustChangePassword ? 1 : 0, 'id' => $id]);
+        } catch (PDOException) {
+        }
     }
 
     public function setActive(int $id, bool $active): void

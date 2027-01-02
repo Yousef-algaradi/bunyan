@@ -22,7 +22,16 @@ final class AuthService
         if ($this->users->countAll() > 0) {
             throw new InvalidArgumentException('تم إنشاء الحساب الأول بالفعل.');
         }
-        $user = $this->createAccount($name, $email, $password, $confirmation, 'administrator');
+        $this->validateAccount($name, $email, $password, $confirmation);
+        if (!$this->users->claimFirstAdminSlot()) {
+            throw new InvalidArgumentException('تم إنشاء الحساب الأول بالفعل.');
+        }
+        try {
+            $user = $this->createAccount($name, $email, $password, $confirmation, 'administrator');
+        } catch (\Throwable $e) {
+            $this->users->releaseFirstAdminSlot();
+            throw $e;
+        }
         $this->activity?->record((int) $user['id'], 'auth.setup_admin_created', 'user', (int) $user['id']);
         return $user;
     }
@@ -73,9 +82,16 @@ final class AuthService
     }
 
     /** @return array<string,mixed> */
-    public function updateProfile(int $userId, string $name, string $email): array
+    public function updateProfile(int $userId, string $name, string $email, ?string $currentPassword = null): array
     {
         $this->validateNameEmail($name, $email);
+        $current = $this->users->findById($userId);
+        if (is_array($current) && mb_strtolower(trim($email)) !== mb_strtolower((string) $current['email'])) {
+            $hash = $this->users->passwordHashFor($userId);
+            if ($currentPassword === null || $hash === null || !password_verify($currentPassword, $hash)) {
+                throw new InvalidArgumentException('لتغيير البريد الإلكتروني أدخل كلمة مرورك الحالية.');
+            }
+        }
         if ($this->users->emailExists($email, $userId)) {
             throw new InvalidArgumentException('هذا البريد الإلكتروني مستخدم من حساب آخر.');
         }
@@ -103,6 +119,8 @@ final class AuthService
             throw new InvalidArgumentException('اختر كلمة مرور جديدة مختلفة عن الحالية.');
         }
         $this->users->updatePassword($userId, password_hash($newPassword, PASSWORD_DEFAULT));
+        // Kill every other session; the current one refreshes its version.
+        $this->users->bumpSessionVersion($userId, false);
         $this->activity?->record($userId, 'profile.password_changed', 'user', $userId);
     }
 
@@ -126,6 +144,9 @@ final class AuthService
     {
         if (mb_strlen($password) < 10) {
             throw new InvalidArgumentException('كلمة المرور يجب ألا تقل عن 10 أحرف.');
+        }
+        if (mb_strlen($password) > 128) {
+            throw new InvalidArgumentException('كلمة المرور طويلة جداً (الحد الأقصى 128 حرفاً).');
         }
         if (!hash_equals($password, $confirmation)) {
             throw new InvalidArgumentException('تأكيد كلمة المرور غير مطابق.');

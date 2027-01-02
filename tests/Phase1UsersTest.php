@@ -81,13 +81,13 @@ final class Phase1UsersTest extends TestCase
         $this->auth->createFirstAdmin('Admin', 'admin@example.com', 'strong-password-123', 'strong-password-123');
         $owner = $this->auth->register('Owner', 'owner@example.com', 'strong-password-456', 'strong-password-456');
 
-        $updated = $this->auth->updateProfile((int) $owner['id'], 'Owner Updated', 'owner2@example.com');
+        $updated = $this->auth->updateProfile((int) $owner['id'], 'Owner Updated', 'owner2@example.com', 'strong-password-456');
         self::assertSame('Owner Updated', $updated['name']);
         self::assertSame('owner2@example.com', $updated['email']);
         self::assertSame(1, $this->activity->countForAction('profile.updated', (int) $owner['id']));
 
         try {
-            $this->auth->updateProfile((int) $owner['id'], 'Owner', 'admin@example.com');
+            $this->auth->updateProfile((int) $owner['id'], 'Owner', 'admin@example.com', 'strong-password-456');
             self::fail('Duplicate profile email was accepted.');
         } catch (InvalidArgumentException) {
             self::assertSame('owner2@example.com', $this->users->findById((int) $owner['id'])['email']);
@@ -113,7 +113,7 @@ final class Phase1UsersTest extends TestCase
         $adminId = (int) $admin['id'];
         $ownerId = (int) $owner['id'];
 
-        $this->adminUsers->resetPassword($adminId, $ownerId, 'reset-strong-password', 'reset-strong-password');
+        $this->adminUsers->resetPassword($adminId, $ownerId, 'reset-strong-password', 'reset-strong-password', 'strong-password-123');
         self::assertNull($this->auth->attempt('owner@example.com', 'strong-password-456'));
         self::assertNotNull($this->auth->attempt('owner@example.com', 'reset-strong-password'));
         self::assertSame(1, $this->activity->countForAction('admin.password_reset', $adminId));
@@ -182,7 +182,7 @@ final class Phase1UsersTest extends TestCase
         $insert->execute(['name' => 'Legacy Engineer', 'email' => 'le@example.com', 'hash' => $hash, 'role' => 'engineer']);
 
         $applied = (new Migrator($config))->migrate();
-        self::assertSame(['002_roles_permissions_activity.sqlite.sql', '003_fix_role_permission_names.sqlite.sql', '004_projects_materials_finance.sqlite.sql', '005_floor_plans.sqlite.sql', '006_calculations_boq.sqlite.sql', '007_documents_reports_analytics.sqlite.sql', '008_journey_needs_design.sqlite.sql'], $applied);
+        self::assertSame(['002_roles_permissions_activity.sqlite.sql', '003_fix_role_permission_names.sqlite.sql', '004_projects_materials_finance.sqlite.sql', '005_floor_plans.sqlite.sql', '006_calculations_boq.sqlite.sql', '007_documents_reports_analytics.sqlite.sql', '008_journey_needs_design.sqlite.sql', '009_login_throttle.sqlite.sql', '010_builder_market_prices.sqlite.sql'], $applied);
 
         $users = new User($pdo);
         self::assertSame('administrator', $users->findByEmail('la@example.com')['role_slug']);
